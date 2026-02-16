@@ -1,0 +1,349 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from 'firebase/auth';
+import { getFirestore, doc, setDoc, onSnapshot } from 'firebase/firestore';
+import { 
+  Brain, 
+  CheckCircle2, 
+  XCircle, 
+  RotateCcw, 
+  Trophy, 
+  ChevronRight,
+  Target,
+  GraduationCap,
+  BookOpen
+} from 'lucide-react';
+
+// --- Firebase Configuration ---
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'shindanshi-4choice-quiz';
+
+// --- Quiz Master Data ---
+const QUIZ_MASTER = {
+  econ: [
+    { q: "価格が上昇すると需要が減り、価格が下落すると需要が増える関係。", a: "需要の法則" },
+    { q: "消費が1単位増えたとき、総効用がどれだけ増加するかを示す概念。", a: "限界効用" },
+    { q: "一国の経済活動の規模を測る指標。国内で一定期間に生み出された付加価値の合計。", a: "GDP (国内総生産)" },
+    { q: "物価上昇が続く状態。通貨価値が下落する。", a: "インフレーション" },
+    { q: "景気後退局面で、政府支出を増やしたり減税を行ったりする政策。", a: "フィスカル・ポリシー" },
+    { q: "中央銀行が買いオペ・売りオペなどを通じてマネタリーベースを調節する政策。", a: "公開市場操作" },
+    { q: "IS曲線とLM曲線を用いて、財市場と貨幣市場の同時均衡を分析するモデル。", a: "IS-LM分析" }
+  ],
+  fin: [
+    { q: "一定時点における企業の資産、負債、純資産の状態を示す計算書。", a: "貸借対照表 (B/S)" },
+    { q: "一定期間における企業の経営成績を示す計算書。", a: "損益計算書 (P/L)" },
+    { q: "株主資本に対する当期純利益の割合。", a: "ROE (自己資本利益率)" },
+    { q: "利益がゼロとなる売上高のポイント。", a: "損益分岐点" },
+    { q: "将来受け取る現金を、現在の価値に割り引いた計算手法。", a: "DCF法" },
+    { q: "売上高から売上原価を差し引いた利益。", a: "売上総利益" },
+    { q: "自己資本に対する負債の割合を示す指標。", a: "負債比率" }
+  ],
+  theory: [
+    { q: "自社の「強み」「弱み」と、外部環境の「機会」「脅威」を整理する分析手法。", a: "SWOT分析" },
+    { q: "市場の成長率と相対的シェアから、事業の立ち位置を判断する手法。", a: "PPM" },
+    { q: "製品、価格、流通、プロモーションの組み合わせ。", a: "マーケティング・ミックス (4P)" },
+    { q: "原材料の調達から最終消費者に届くまでの付加価値の流れ。", a: "バリューチェーン" },
+    { q: "組織の目的達成のために、構成員の行動を方向づけるプロセス。", a: "リーダーシップ" }
+  ],
+  ops: [
+    { q: "必要なものを、必要な時に、必要な量だけ生産・運搬する方式。", a: "ジャストインタイム (JIT)" },
+    { q: "小売業において、売上高の貢献度に応じて在庫をランク付けする分析法。", a: "ABC分析" },
+    { q: "作業ミスを物理的に防ぐ仕組み。", a: "ポカヨケ" },
+    { q: "多品種少量生産において、生産設備をグループごとに配置する方式。", a: "セル生産方式" }
+  ],
+  legal: [
+    { q: "発明について、独占的に利用できる権利を認める制度。", a: "特許権" },
+    { q: "営利を目的として設立された社団法人。", a: "株式会社" },
+    { q: "取締役が会社に対して負う、善良な管理者の注意をもって職務を遂行する義務。", a: "善管注意義務" }
+  ],
+  it: [
+    { q: "インターネットを通じて、サーバーやソフトなどを利用する形態。", a: "クラウドコンピューティング" },
+    { q: "企業内の基幹業務を統合的に管理するシステム。", a: "ERP" },
+    { q: "インターネット上のあらゆるものが、通信機能を持ってつながること。", a: "IoT" }
+  ],
+  policy: [
+    { q: "中小企業政策の基本理念を定めた法律。", a: "中小企業基本法" },
+    { q: "製造業における中小企業の定義で、資本金は何億円以下か。", a: "3億円以下" },
+    { q: "中小企業の資金繰りを支援するために、融資の保証を行う公的機関。", a: "信用保証協会" }
+  ]
+};
+
+const CATEGORIES = [
+  { id: 'all', name: '全科目ミックス', icon: <Target size={20} />, color: 'bg-slate-800' },
+  { id: 'econ', name: '経済学・経済政策', icon: <BookOpen size={20} />, color: 'bg-blue-600' },
+  { id: 'fin', name: '財務・会計', icon: <BookOpen size={20} />, color: 'bg-emerald-600' },
+  { id: 'theory', name: '企業経営理論', icon: <BookOpen size={20} />, color: 'bg-orange-600' },
+  { id: 'ops', name: '運営管理', icon: <BookOpen size={20} />, color: 'bg-purple-600' },
+  { id: 'legal', name: '経営法務', icon: <BookOpen size={20} />, color: 'bg-red-600' },
+  { id: 'it', name: '経営情報システム', icon: <BookOpen size={20} />, color: 'bg-cyan-600' },
+  { id: 'policy', name: '中小企業経営・政策', icon: <BookOpen size={20} />, color: 'bg-amber-600' }
+];
+
+const App = () => {
+  const [user, setUser] = useState(null);
+  const [stats, setStats] = useState({ totalAnswered: 0, correctAnswers: 0 });
+  const [screen, setScreen] = useState('menu'); // menu, quiz, result
+  const [currentQuiz, setCurrentQuiz] = useState([]);
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const [selectedAnswer, setSelectedAnswer] = useState(null);
+  const [isAnswered, setIsAnswered] = useState(false);
+  const [sessionScore, setSessionScore] = useState(0);
+
+  // 1. Firebase Auth
+  useEffect(() => {
+    const initAuth = async () => {
+      if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+        await signInWithCustomToken(auth, __initial_auth_token);
+      } else {
+        await signInAnonymously(auth);
+      }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, setUser);
+    return () => unsubscribe();
+  }, []);
+
+  // 2. Stats Sync
+  useEffect(() => {
+    if (!user) return;
+    const statsRef = doc(db, 'artifacts', appId, 'users', user.uid, 'learning', 'stats');
+    const unsubscribe = onSnapshot(statsRef, (s) => {
+      if (s.exists()) setStats(s.data());
+    });
+    return () => unsubscribe();
+  }, [user]);
+
+  // 3. Quiz Setup with 4 Choices
+  const startQuiz = (catId) => {
+    let allPool = [];
+    Object.values(QUIZ_MASTER).forEach(list => allPool.push(...list));
+    
+    let targetPool = catId === 'all' ? allPool : QUIZ_MASTER[catId];
+    
+    // Shuffle and pick 10
+    const selected = [...targetPool].sort(() => 0.5 - Math.random()).slice(0, 10);
+    
+    // Generate 4 choices for each question
+    const quizWithChoices = selected.map(item => {
+      const otherAnswers = allPool
+        .filter(p => p.a !== item.a)
+        .map(p => p.a);
+      
+      const distractorCount = 3;
+      const distractors = [...new Set(otherAnswers)]
+        .sort(() => 0.5 - Math.random())
+        .slice(0, distractorCount);
+      
+      const choices = [item.a, ...distractors].sort(() => 0.5 - Math.random());
+      
+      return { ...item, choices };
+    });
+
+    setCurrentQuiz(quizWithChoices);
+    setCurrentIndex(0);
+    setSessionScore(0);
+    setSelectedAnswer(null);
+    setIsAnswered(false);
+    setScreen('quiz');
+  };
+
+  const handleChoiceSelect = (choice) => {
+    if (isAnswered) return;
+    setSelectedAnswer(choice);
+    setIsAnswered(true);
+    
+    const isCorrect = choice === currentQuiz[currentIndex].a;
+    if (isCorrect) setSessionScore(prev => prev + 1);
+
+    // Save to Firestore
+    if (user) {
+      const statsRef = doc(db, 'artifacts', appId, 'users', user.uid, 'learning', 'stats');
+      setDoc(statsRef, {
+        totalAnswered: stats.totalAnswered + 1,
+        correctAnswers: stats.correctAnswers + (isCorrect ? 1 : 0)
+      }, { merge: true });
+    }
+  };
+
+  const nextQuestion = () => {
+    if (currentIndex < currentQuiz.length - 1) {
+      setCurrentIndex(currentIndex + 1);
+      setSelectedAnswer(null);
+      setIsAnswered(false);
+    } else {
+      setScreen('result');
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex flex-col items-center py-8 px-4 font-sans text-slate-900">
+      <div className="w-full max-w-md">
+        
+        {/* Header */}
+        <div className="flex items-center justify-between mb-6 px-2">
+          <div className="flex items-center gap-2">
+            <div className="bg-indigo-600 p-2 rounded-lg text-white">
+              <Brain size={24} />
+            </div>
+            <h1 className="font-bold text-xl tracking-tight text-slate-800">診断士4択マスター</h1>
+          </div>
+          <div className="text-[10px] font-bold text-slate-400 bg-white border border-slate-200 px-3 py-1 rounded-full uppercase tracking-wider">
+            User: {user?.uid?.slice(0, 5)}
+          </div>
+        </div>
+
+        {screen === 'menu' && (
+          <div className="space-y-6 animate-in fade-in duration-500">
+            {/* Stats Panel */}
+            <div className="bg-white rounded-3xl p-6 shadow-sm border border-slate-100 flex items-center justify-between">
+              <div>
+                <div className="text-3xl font-black text-indigo-600">{stats.totalAnswered}</div>
+                <div className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-1">Total Solved</div>
+              </div>
+              <div className="h-10 w-px bg-slate-100" />
+              <div className="text-right">
+                <div className="text-3xl font-black text-emerald-500">
+                  {stats.totalAnswered > 0 ? Math.round((stats.correctAnswers / stats.totalAnswered) * 100) : 0}%
+                </div>
+                <div className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-1">Accuracy</div>
+              </div>
+            </div>
+
+            {/* Menu List */}
+            <div className="space-y-3">
+              <p className="text-xs font-bold text-slate-400 uppercase tracking-widest ml-1">カテゴリー選択</p>
+              {CATEGORIES.map(cat => (
+                <button
+                  key={cat.id}
+                  onClick={() => startQuiz(cat.id)}
+                  className={`w-full group relative overflow-hidden bg-white p-4 rounded-2xl border border-slate-200 flex items-center justify-between hover:border-indigo-500 hover:shadow-md transition-all active:scale-[0.98]`}
+                >
+                  <div className="flex items-center gap-4">
+                    <div className={`p-2 rounded-xl text-white ${cat.color}`}>
+                      {cat.icon}
+                    </div>
+                    <span className="font-bold text-slate-700 group-hover:text-indigo-600 transition-colors">{cat.name}</span>
+                  </div>
+                  <ChevronRight size={18} className="text-slate-300 group-hover:text-indigo-500 transition-colors" />
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {screen === 'quiz' && (
+          <div className="space-y-6 animate-in zoom-in-95 duration-300">
+            {/* Progress Bar */}
+            <div className="flex items-center justify-between px-2">
+              <div className="flex gap-1.5 flex-1 max-w-[200px]">
+                {currentQuiz.map((_, i) => (
+                  <div 
+                    key={i} 
+                    className={`h-1.5 flex-1 rounded-full transition-all ${
+                      i < currentIndex ? 'bg-indigo-600' : (i === currentIndex ? 'bg-indigo-300' : 'bg-slate-200')
+                    }`}
+                  />
+                ))}
+              </div>
+              <span className="text-xs font-black text-slate-400 ml-4">{currentIndex + 1} / 10</span>
+            </div>
+
+            {/* Question Card */}
+            <div className="bg-white rounded-3xl p-8 shadow-sm border border-slate-100 text-center min-h-[160px] flex flex-col justify-center">
+              <span className="text-[10px] font-black text-indigo-400 uppercase tracking-widest mb-4">Question</span>
+              <p className="text-lg font-bold text-slate-800 leading-snug">
+                {currentQuiz[currentIndex].q}
+              </p>
+            </div>
+
+            {/* Choices Grid */}
+            <div className="grid grid-cols-1 gap-3">
+              {currentQuiz[currentIndex].choices.map((choice, idx) => {
+                const isCorrectChoice = choice === currentQuiz[currentIndex].a;
+                const isSelected = selectedAnswer === choice;
+                
+                let btnStyle = "bg-white border-slate-200 text-slate-700 hover:bg-slate-50";
+                if (isAnswered) {
+                  if (isCorrectChoice) btnStyle = "bg-emerald-500 border-emerald-500 text-white";
+                  else if (isSelected) btnStyle = "bg-red-500 border-red-500 text-white";
+                  else btnStyle = "bg-white border-slate-100 text-slate-300 opacity-60";
+                }
+
+                return (
+                  <button
+                    key={idx}
+                    disabled={isAnswered}
+                    onClick={() => handleChoiceSelect(choice)}
+                    className={`p-4 rounded-2xl border-2 font-bold text-sm text-left transition-all flex justify-between items-center ${btnStyle}`}
+                  >
+                    <span>{choice}</span>
+                    {isAnswered && isCorrectChoice && <CheckCircle2 size={18} />}
+                    {isAnswered && isSelected && !isCorrectChoice && <XCircle size={18} />}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Next Button */}
+            {isAnswered && (
+              <button
+                onClick={nextQuestion}
+                className="w-full py-5 bg-indigo-600 text-white rounded-2xl font-black text-sm uppercase tracking-widest shadow-lg shadow-indigo-100 hover:bg-indigo-700 transition-all active:scale-[0.98] animate-in slide-in-from-bottom-2"
+              >
+                {currentIndex === 9 ? "結果を表示する" : "次の問題へ"}
+              </button>
+            )}
+          </div>
+        )}
+
+        {screen === 'result' && (
+          <div className="text-center space-y-8 py-4 animate-in fade-in duration-700">
+            <div className="bg-white rounded-3xl p-10 border border-slate-100 shadow-sm">
+              <div className="flex justify-center mb-6">
+                <div className="relative">
+                  <div className="bg-amber-100 p-6 rounded-full text-amber-500">
+                    <Trophy size={60} />
+                  </div>
+                </div>
+              </div>
+              <h2 className="text-2xl font-black text-slate-800 mb-2">トレーニング完了！</h2>
+              <p className="text-sm text-slate-400 font-medium">10問のセッションを終了しました</p>
+              
+              <div className="mt-8 flex justify-center items-baseline gap-2">
+                <span className="text-5xl font-black text-indigo-600">{sessionScore}</span>
+                <span className="text-xl font-bold text-slate-300">/ 10</span>
+              </div>
+              <p className="text-xs font-bold text-slate-400 uppercase mt-2 tracking-widest">Score</p>
+            </div>
+
+            <div className="space-y-3">
+              <button
+                onClick={() => setScreen('menu')}
+                className="w-full py-4 bg-indigo-600 text-white rounded-2xl font-black hover:bg-indigo-700 transition shadow-lg shadow-indigo-100"
+              >
+                メニューに戻る
+              </button>
+              <button
+                onClick={() => startQuiz('all')}
+                className="w-full py-4 bg-white border border-slate-200 text-slate-500 rounded-2xl font-bold hover:bg-slate-50 transition"
+              >
+                もう一度挑戦
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Footer Info */}
+        <div className="mt-12 text-center opacity-30 flex flex-col items-center gap-1">
+          <GraduationCap size={20} />
+          <p className="text-[10px] font-bold uppercase tracking-[0.3em]">Exam Preparation Wizard</p>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default App;
